@@ -47,12 +47,12 @@ if (! function_exists('newrelic_background_job')) {
     /**
      * Tell New Relic this transaction is a background job.
      */
-    function newrelic_background_job(): void
+    function newrelic_background_job(bool $flag = true): void
     {
         app('log')->debug(
             'New Relic: '
             . app(NewRelicTransaction::class)->identifier()
-            . ' is a background job.'
+            . ($flag ? ' is a background job.' : ' is a web transaction.')
         );
     }
 }
@@ -89,12 +89,42 @@ if (! function_exists('newrelic_end_transaction')) {
     /**
      * Tell New Relic to end the current transaction.
      */
-    function newrelic_end_transaction(): void
+    function newrelic_end_transaction(bool $ignore = false): void
     {
         app('log')->debug(
             'New Relic: ' .
             app(NewRelicTransaction::class)->identifier()
-            . ' ended.'
+            . ($ignore ? ' ended and ignored.' : ' ended.')
+        );
+    }
+}
+
+if (! function_exists('newrelic_accept_distributed_trace_headers')) {
+    /**
+     * Accept distributed tracing headers for the current transaction.
+     *
+     * @param array<string, string> $headers
+     */
+    function newrelic_accept_distributed_trace_headers(array $headers, string $transportType = 'HTTP'): void
+    {
+        app('log')->debug(
+            'New Relic: '
+            . app(NewRelicTransaction::class)->identifier()
+            . ' accepted ' . $transportType . ' trace headers: ' . implode(', ', array_keys($headers))
+        );
+    }
+}
+
+if (! function_exists('newrelic_notice_error')) {
+    /**
+     * Record an error on the current transaction.
+     */
+    function newrelic_notice_error(string $message, ?\Throwable $exception = null): void
+    {
+        app('log')->debug(
+            'New Relic: '
+            . app(NewRelicTransaction::class)->identifier()
+            . ' noticed error "' . $message . '"'
         );
     }
 }

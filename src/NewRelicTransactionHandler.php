@@ -11,11 +11,17 @@ use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Contracts\Queue\Job;
+use Illuminate\Foundation\Events\Terminating;
 use Illuminate\Queue\Events\JobAttempted;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobTimedOut;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Laravel\Octane\Events\RequestHandled;
+use Laravel\Octane\Events\RequestReceived;
+use Laravel\Octane\Events\RequestTerminated;
+use Laravel\Octane\Events\WorkerErrorOccurred;
+use Laravel\Octane\Events\WorkerStarting;
 
 /**
  * This class handles an incoming request to the application,
@@ -23,6 +29,12 @@ use Illuminate\Support\Str;
  */
 class NewRelicTransactionHandler
 {
+    /**
+     * Header names of the New Relic and W3C trace context formats; the agent
+     * reads no others.
+     */
+    private const TRACE_HEADERS = ['newrelic', 'traceparent', 'tracestate'];
+
     /**
      * Check if the New Relic extension is installed, and enabled for the
      * current environment.
@@ -50,6 +62,7 @@ class NewRelicTransactionHandler
         // we won't risk unexpectedly taking down a production server.
         try {
             $this->httpRequests();
+            $this->octaneRequests();
             $this->cliRequests();
             $this->queueHandling();
             $this->artisanCommands();
@@ -99,6 +112,79 @@ class NewRelicTransactionHandler
         if ($middleware = config('new-relic.http.middleware')) {
             app(Kernel::class)->pushMiddleware($middleware);
         }
+    }
+
+    /**
+     * Configure New Relic for HTTP requests served by Laravel Octane.
+     *
+     * The agent records one transaction per PHP process, and an Octane worker
+     * serves many requests in one process, so without this the whole worker is
+     * one transaction. Each request gets its own transaction here instead; the
+     * middleware names it as usual.
+     */
+    public function octaneRequests(): void
+    {
+        if (! class_exists(WorkerStarting::class)) {
+            return;
+        }
+
+        // Listen only once a worker starts: Terminating also fires under PHP-FPM,
+        // where the agent ends the transaction itself.
+        app('events')->listen(
+            WorkerStarting::class,
+            static function (WorkerStarting $workerStarting): void {
+                $events = $workerStarting->app['events'];
+
+                $events->listen(RequestReceived::class, static function (RequestReceived $requestReceived): void {
+                    // Drop the worker's idle time since the previous request.
+                    newrelic_end_transaction(true);
+                    newrelic_start_transaction(config('new-relic.app_name'));
+                    newrelic_background_job(false);
+                    // The status is process state in a worker; RequestHandled sets this request's.
+                    http_response_code(200);
+
+                    $request = $requestReceived->request;
+                    $traceHeaders = [];
+                    foreach (self::TRACE_HEADERS as $name) {
+                        $value = $request->headers->get($name);
+                        if ($value !== null) {
+                            $traceHeaders[$name] = $value;
+                        }
+                    }
+
+                    newrelic_accept_distributed_trace_headers($traceHeaders, 'HTTP');
+
+                    // The agent records these itself only for a web SAPI. The path
+                    // only: query strings can carry tokens and emails. Raw values,
+                    // because getMethod() and getHost() throw on malformed input.
+                    newrelic_add_custom_parameter('request.uri', $request->getPathInfo());
+                    newrelic_add_custom_parameter('request.method', $request->getRealMethod());
+                    newrelic_add_custom_parameter('request.headers.host', (string) $request->headers->get('host'));
+                });
+
+                // The agent reads the status from the SAPI, which Octane never sets.
+                $events->listen(RequestHandled::class, static function (RequestHandled $requestHandled): void {
+                    http_response_code($requestHandled->response->getStatusCode());
+                });
+
+                // Terminating (Laravel 11.18+) fires after the response is sent and
+                // before terminable middleware and deferred callbacks, which then stay
+                // outside the transaction, as under PHP-FPM.
+                $events->listen(
+                    class_exists(Terminating::class) ? Terminating::class : RequestTerminated::class,
+                    static function (): void {
+                        newrelic_end_transaction();
+                    }
+                );
+
+                // A request that failed before termination.
+                $events->listen(WorkerErrorOccurred::class, static function (WorkerErrorOccurred $workerErrorOccurred): void {
+                    http_response_code(500);
+                    newrelic_notice_error($workerErrorOccurred->exception->getMessage(), $workerErrorOccurred->exception);
+                    newrelic_end_transaction();
+                });
+            }
+        );
     }
 
     /**

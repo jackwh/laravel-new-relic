@@ -57,12 +57,25 @@ Don't worry if your logs don't show a "transaction ended" item, as New Relic aut
 #### Live Environments
 Assuming the New Relic extension is loaded, the package sets up hooks into Laravel to monitor requests at different stages of the lifecycle:
 - **HTTP transactions** are handled with a global `NewRelicMiddleware` on each request
+- **Laravel Octane** workers get one web transaction per request (see below)
 - **CLI requests** are filtered out for noise (so long-running calls like `php artisan horizon` won't skew your stats). 
 - **Queued jobs** record a transaction automatically as each one starts and ends.
 - **Artisan commands** are recorded as individual transactions.
 - **Scheduled tasks** are monitored as each one is executed.
 
 The package also registers a `php artisan new-relic:deploy` command, to notify New Relic of changes as part of your deployment process.
+
+#### Laravel Octane
+The New Relic agent records one transaction per PHP process, and an Octane worker serves many requests in one process, so without help the whole worker would be reported as one long transaction. When `laravel/octane` is installed, the package listens to Octane's events inside each worker:
+
+- `RequestReceived` drops the worker's idle time, starts a web transaction, accepts the request's distributed tracing headers (`newrelic`, `traceparent`, `tracestate`), and records `request.uri` (the path, without the query string), `request.method` and `request.headers.host`, which the agent only records itself for a web SAPI.
+- `RequestHandled` passes the response status to the agent, which otherwise reads it from the SAPI and would report every request as `200`.
+- Laravel's `Terminating` event ends the transaction after the response is sent, so terminable middleware and deferred callbacks stay outside it, as under PHP-FPM. Laravel before 11.18 has no `Terminating` event, so there the transaction ends on Octane's `RequestTerminated`.
+- `WorkerErrorOccurred` records the error and ends the transaction of a request that failed in the worker.
+
+`NewRelicMiddleware` names the transactions as usual. Nothing changes for requests served by PHP-FPM, even with Octane installed: the listeners are only registered once an Octane worker starts.
+
+New Relic does not list Octane servers among the supported PHP agent environments, so check the results in New Relic before you rely on them. Per-request transactions and response codes have been checked with RoadRunner 3.5.
 
 ## Configuration
 
@@ -125,7 +138,6 @@ If you don't provide a git revision hash, the package can attempt to auto-detect
 
 1. Improve the loggable transactions, make it clearer that HTTP transactions will end automatically
 2. Add some tests
-3. Hopefully someone can confirm if this works with Octane?
 
 ### Contributing
 
