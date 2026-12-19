@@ -47,12 +47,12 @@ if (! function_exists('newrelic_background_job')) {
     /**
      * Tell New Relic this transaction is a background job.
      */
-    function newrelic_background_job(bool $flag = true): void
+    function newrelic_background_job(bool $isBackground = true): void
     {
         app('log')->debug(
             'New Relic: '
             . app(NewRelicTransaction::class)->identifier()
-            . ($flag ? ' is a background job.' : ' is a web transaction.')
+            . ($isBackground ? ' is a background job.' : ' is a web transaction.')
         );
     }
 }
