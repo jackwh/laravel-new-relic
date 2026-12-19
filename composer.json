@@ -26,6 +26,7 @@
     "require-dev": {
         "driftingly/rector-laravel": "^1.2|^2.0",
         "larastan/larastan": "^2.9.0|^3.9.3",
+        "laravel/octane": "^2.0",
         "laravel/pint": "^1.15",
         "nunomaduro/collision": "^6.0|^8.0",
         "orchestra/testbench": "^9.0|^10.0|^11.0",
@@ -38,6 +39,9 @@
         "rector/rector": "^1.0|^2.0",
         "roave/security-advisories": "dev-latest",
         "spatie/laravel-ray": "^1.26"
+    },
+    "suggest": {
+        "laravel/octane": "Records one New Relic transaction per request in Octane workers"
     },
     "autoload": {
         "psr-4": {
